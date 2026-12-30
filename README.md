@@ -1,475 +1,374 @@
-# FASTag Event-Driven Lakehouse Lab — Confluent Cloud + EMR + Iceberg
+<div align="center">
 
-A production-style learning project using synthetic FASTag transactions. The pipeline sends events to Confluent Cloud, processes them on short-lived Amazon EMR on EC2 clusters, and stores Bronze/Silver/Gold Apache Iceberg tables in Amazon S3 with AWS Glue as the catalog. Docker Desktop-hosted Apache Airflow orchestrates EMR; Starburst Galaxy and Athena query the lakehouse.
+# 🚗 FASTag Event-Driven Lakehouse Platform
 
-> **Cost posture:** AWS budget assumed USD 160. Confluent trial credit assumed USD 400. Starburst's public trial page advertises USD 500 usage credits. Credits have conditions/expiry; do not treat any trial as a permanent free tier. AWS Budget alerts are not spending caps.
+**A streaming data engineering project using Confluent Kafka, PySpark Structured Streaming, Amazon EMR, Apache Iceberg, Amazon S3 and AWS Glue.**
 
-## 1. Architecture
+*Ingest FASTag toll events, validate and enrich them, quarantine bad records, and publish analytics-ready lakehouse tables.*
+
+</div>
+
+![FASTag lakehouse architecture](docs/images/fastag-architecture.svg)
+
+## 📌 Project overview
+
+The **FASTag Event-Driven Lakehouse Platform** is a portfolio data engineering project that demonstrates an end-to-end streaming lakehouse for toll transaction events.
+
+A Python producer publishes transaction events to **Confluent Cloud Kafka**. **Apache Spark Structured Streaming**, running on an **Amazon EMR** cluster, consumes the events and processes them in micro-batches. The pipeline preserves raw source data in a Bronze layer, applies schema and business validation, sends invalid events to a quarantine table, enriches valid events with a customer dimension, deduplicates transaction versions, and maintains Silver and Gold Apache Iceberg tables on **Amazon S3**. **AWS Glue Data Catalog** provides table metadata, while **Amazon CloudWatch** receives pipeline metrics and monitoring signals. **Apache Airflow** orchestrates cluster and EMR Step execution; **Starburst Trino** is the SQL analytics layer.
+
+> **Workload target:** The design is intended to be scalable toward approximately 3–3.5 million FASTag events per day. Actual throughput and latency must be demonstrated with repeatable load tests and documented EMR sizing; this README does not claim a measured production benchmark.
+
+## ✨ What this project demonstrates
+
+- Kafka-based event ingestion with Confluent Cloud and Schema Registry.
+- Distributed stream processing using PySpark Structured Streaming on Amazon EMR.
+- Bronze / Silver / Gold lakehouse organization using Apache Iceberg on Amazon S3.
+- JSON decoding and data quality checks for business-critical transaction fields.
+- Quarantine / DLQ handling with rejection reasons and source metadata.
+- Customer-dimension enrichment and transaction-version-aware deduplication.
+- Replay-safe `MERGE` patterns for retryable micro-batch processing.
+- S3 checkpointing for Structured Streaming recovery.
+- Airflow orchestration using EMR Steps and `spark-submit`.
+- CloudWatch custom metrics, streaming progress metrics, and operational monitoring.
+- Glue Catalog metadata, SQL analytics with Trino, and lineage / run-audit tables.
+
+## 🧰 Technology stack
+
+| Layer | Technology | Responsibility |
+|---|---|---|
+| Event producer | Python | Generates synthetic FASTag transaction events. |
+| Event broker | Confluent Cloud Kafka | Receives and distributes transaction events by topic partition. |
+| Schema governance | Confluent Schema Registry | Manages event schema and serializer compatibility. |
+| Orchestration | Apache Airflow | Creates / identifies the EMR cluster, submits steps, and monitors completion. |
+| Distributed compute | Amazon EMR, YARN, Apache Spark | Runs the PySpark application across cluster resources. |
+| Streaming | Spark Structured Streaming | Reads Kafka records and processes micro-batches. |
+| Lake storage | Amazon S3 | Stores Iceberg data files, checkpoint data, and application artifacts. |
+| Table format | Apache Iceberg | Provides table metadata, snapshots, and `MERGE` / update operations. |
+| Catalog | AWS Glue Data Catalog | Stores catalog metadata for Iceberg tables. |
+| Monitoring | Amazon CloudWatch | Receives custom metrics; EMR log publishing must also be configured. |
+| Secrets | AWS Secrets Manager + IAM | Supplies Kafka credentials to the EMR application securely. |
+| SQL analytics | Starburst Trino | Queries curated Iceberg tables. |
+| Infrastructure / CI | Terraform, GitHub Actions | Supporting infrastructure-as-code and CI/CD tooling where configured in the repository. |
+
+### AWS service visuals
+
+The following simplified service illustrations show the AWS services used by the design. They are original project visuals, not official AWS logo artwork. The official AWS architecture icon library is available at [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/).
+
+![AWS services used in the project](docs/images/aws-service-visuals.svg)
+
+## 🏗️ Architecture
+
+### End-to-end architecture
+
+The diagram below shows the relationship between the event source, orchestration, Spark processing, lakehouse storage, analytics, and operational controls.
+
+![Detailed FASTag architecture](docs/images/fastag-architecture.svg)
+
+### Processing flow — step by step
+
+![Step-by-step execution flow](docs/images/execution-flow.svg)
+
+1. **Produce events:** A Python producer creates FASTag transaction events and publishes them to the `fastag.transactions` Kafka topic.
+2. **Orchestrate:** Airflow creates or identifies the EMR cluster and submits an EMR Step through the EMR API.
+3. **Launch Spark:** `command-runner.jar` invokes `spark-submit`. The Spark driver runs in YARN cluster deploy mode; executors perform distributed tasks.
+4. **Connect securely:** The Spark application retrieves the Confluent bootstrap address and API credentials from AWS Secrets Manager using the EMR instance profile.
+5. **Read Kafka:** Structured Streaming subscribes to the topic, discovers partitions, and reads records using the configured starting offsets and checkpoint.
+6. **Decode and preserve:** The application strips the Confluent 5-byte wire-format prefix used by the producer, decodes the JSON body, and preserves the original Kafka metadata and Base64 payload. In the uploaded `decode_payload()` implementation, the prefix is removed locally; the function does not call Schema Registry to resolve the schema ID.
+7. **Validate and quarantine:** Required-field, event-version, vehicle-class, status, amount, timestamp, and customer-reference checks separate valid and rejected records. Rejections are written to the quarantine Iceberg table with a reason.
+8. **Enrich and deduplicate:** Valid records are enriched with the customer dimension and deduplicated by transaction identity and event version / time ordering.
+9. **Publish curated data:** Version-aware Silver `MERGE` operations maintain transaction records. Gold aggregations summarize event date, toll plaza, and vehicle class.
+10. **Observe and recover:** The application writes run, quality, and lineage metadata; sends custom metrics to CloudWatch; and stores streaming progress in the S3 checkpoint.
+
+### Runtime flow (Mermaid)
+
+GitHub renders Mermaid diagrams directly. This editable view complements the SVG architecture image.
+
+```mermaid
+flowchart TD
+    A[Python FASTag Producer] --> B[Confluent Kafka: fastag.transactions]
+    SR[Confluent Schema Registry] -. schema governance .-> B
+    B --> C[Airflow-triggered Spark job on Amazon EMR]
+    C --> D[Kafka ReadStream / micro-batch]
+    D --> E[Decode Confluent prefix and parse JSON]
+    E --> F[Bronze Iceberg on S3]
+    F --> G{Data quality and customer checks}
+    G -->|Rejected| H[Quarantine Iceberg table]
+    G -->|Valid| I[Deduplicate and enrich]
+    I --> J[Silver Iceberg table]
+    J --> K[Gold aggregations]
+    F -. metadata .-> GL[AWS Glue Data Catalog]
+    J -. metadata .-> GL
+    K -. metadata .-> GL
+    GL --> T[Starburst Trino / SQL analytics]
+    D -. checkpoint .-> CP[S3 checkpoint]
+    C -. application metrics .-> CW[Amazon CloudWatch]
+    H -. rejection metrics .-> CW
+    J -. write metrics .-> CW
+```
+
+## 🥉🥈🥇 Lakehouse layers
+
+| Layer | Contents | Processing / use |
+|---|---|---|
+| **Bronze** | Raw Kafka topic, partition, offset, timestamp, key, decoded JSON, Base64 original payload, ingestion time. | Auditability and replay foundation; deduplicate source events by Kafka coordinates. |
+| **Quarantine** | Rejected payload and source metadata, `rejection_reason`, rejected timestamp and date. | Investigation and controlled reprocessing of invalid events. |
+| **Silver** | Validated FASTag transactions enriched with customer attributes and source lineage. | Transaction-level curated data; version-aware `MERGE` by transaction ID. |
+| **Gold** | Aggregates by event date, toll plaza and vehicle class. | Analytical metrics: transaction count, successful / failed / reversed counts, and total amount. |
+
+## ✅ Data quality rules
+
+The current Spark application defines these allowed values and validations:
+
+| Rule | Validation / rejection reason |
+|---|---|
+| Payload decode | Payload must contain the expected Confluent header and valid JSON (`CONFLUENT_HEADER_OR_JSON_INVALID`). |
+| Transaction ID | Must be present and non-empty (`TRANSACTION_ID_MISSING`). |
+| Event ID | Must be present and non-empty (`EVENT_ID_MISSING`). |
+| Event version | Must be at least 1 (`EVENT_VERSION_INVALID`). |
+| Customer ID | Must be present and non-empty (`CUSTOMER_ID_MISSING`). |
+| Vehicle class | Must be one of `CAR`, `LCV`, `BUS`, `TRUCK`, `MULTI_AXLE`. |
+| Toll plaza | Must be present (`TOLL_PLAZA_MISSING`). |
+| Transaction status | Must be one of `SUCCESS`, `FAILED`, `REVERSED`. |
+| Amount | Must be non-null and non-negative (`AMOUNT_NEGATIVE_OR_NULL`). |
+| Event time | Must be parseable as a timestamp (`EVENT_TIME_INVALID`). |
+| Customer reference | Customer must exist in the customer dimension (`CUSTOMER_NOT_FOUND`). |
+
+Multiple applicable rejection reasons are concatenated into `rejection_reason`. Invalid records are routed to the quarantine table rather than silently discarded.
+
+## ♻️ Deduplication, idempotency, and recovery
+
+### Bronze source-event identity
+
+The uploaded application currently identifies a Kafka source record using:
+
+```sql
+ON  t.kafka_topic = s.kafka_topic
+AND t.kafka_partition = s.kafka_partition
+AND t.kafka_offset = s.kafka_offset
+```
+
+This makes repeated processing of the same Kafka source coordinates idempotent within one topic history. **Important cluster-recreation caveat:** deleting and recreating a Kafka topic can reuse the same topic name, partition numbers, and offset values. If the Iceberg tables retain records from the old cluster, those coordinates can collide with records from the new cluster.
+
+**Recommended hardening:** add a stable `kafka_source_id` / source-generation column to Bronze and Quarantine, and include it in their `MERGE` keys. Change that identifier only when the Kafka cluster/topic history is intentionally replaced; keep it stable across normal Airflow runs.
+
+### Silver transaction versioning
+
+Silver records are matched using `transaction_id`. An incoming record can update the target when its `event_version` is newer, or when the version is equal and event-time / source-offset ordering indicates a later record.
+
+### Checkpoint strategy
+
+Use one persistent checkpoint directory for each logical streaming query, not a new path for every Airflow run. The checkpoint holds Spark source offsets, commit progress, and state-store data where applicable.
+
+Example:
 
 ```text
-Python synthetic producer (Linux)
-          |
-          v
-Confluent Cloud Kafka + Schema Registry
-          |
-          | SASL_SSL / Kafka protocol
-          v
-Apache Airflow on Docker Desktop (Linux host, LocalExecutor)
-  |  uploads code to S3; calls EMR APIs; monitors steps
-  v
-Ephemeral Amazon EMR on EC2 (EMR 7.14.0)
-  |-- Spark 3.5.8 / YARN / Iceberg 1.10.1
-  |-- Spark Structured Streaming availableNow micro-batches
-  |-- Kafka source offsets + durable S3 checkpoint
-  |-- MERGE / validation / enrichment / aggregates
-  v
-Amazon S3 lakehouse + AWS Glue Data Catalog
-  |-- Bronze: raw payload + topic/partition/offset
-  |-- Silver: validated, deduplicated, enriched transactions
-  |-- Quarantine: rejected records + reason
-  |-- Gold: daily toll/vehicle-class aggregates
-  |-- Operations: pipeline_runs, data_quality_results, pipeline_lineage
-  |
-  +--> Starburst Galaxy (Trino SQL; AWS Glue + Iceberg catalog)
-  +--> Amazon Athena (optional SQL fallback)
-  +--> CloudWatch (EMR logs and custom counters)
+s3://<bucket>/checkpoints/confluent/fastag-transactions-v2/
 ```
 
-### Why this design
+When a Kafka cluster or topic history is deleted and recreated, do **not** reuse the old checkpoint as though it represented the new source. Archive the old checkpoint, choose a new checkpoint generation, and deliberately choose `startingOffsets` (`earliest` for retained backlog or `latest` to skip it) for the new query. `startingOffsets` applies when a new checkpoint is initialized; an existing checkpoint controls recovery.
 
-- **Confluent Cloud:** managed Kafka and Schema Registry; no local broker to maintain.
-- **EMR on EC2:** real EMR cluster, YARN, Spark, executor sizing and managed scaling practice.
-- **Airflow local:** avoids MWAA charges. Airflow calls AWS APIs from your Linux host.
-- **Short-lived EMR:** each Airflow run creates a 3-node cluster, processes the current Kafka backlog with `availableNow`, then terminates. The checkpoint remains in S3.
-- **AWS S3 + Glue:** durable storage and shared table metadata.
-- **Starburst Galaxy:** a separate Trino-based query service; its trial access/usage credits should be checked in the account before running large queries.
+### `foreachBatch` retry semantics
 
-This is production-like, not production-equivalent: the local Airflow host is a single point of failure, the example cluster is small, and there is no private multi-account network or HA control plane.
+`foreachBatch` is at-least-once by default. Bronze, Quarantine, Silver, Gold, quality, run, and lineage writes are separate operations; a later operation can fail after an earlier table has committed. Every sink must therefore be replay-safe. Propagate write exceptions so Spark does not mark an incomplete micro-batch as successful.
 
+## ⚙️ EMR execution and dependency management
 
-## Docker Desktop Airflow (recommended for this workstation)
+### What runs where?
 
-The original `scripts/start_airflow.sh` is a local virtualenv/`airflow standalone` option. For Docker Desktop, use the added `Dockerfile.airflow`, `docker-compose.yaml`, `.env.airflow.example` and `.env.docker.example` instead. See [the detailed code walkthrough and Docker instructions](docs/CODE_WALKTHROUGH_DOCKER_AIRFLOW.md).
-
-The Compose stack uses Airflow 3.4.0 + Python 3.11, PostgreSQL and `LocalExecutor` (no Redis/Celery worker). It mounts only `airflow/dags`, `src`, the local Airflow runtime directory and `~/.aws`. The scheduler container runs the `PythonOperator` callables and uses the mounted AWS SSO profile to call AWS APIs. Spark itself executes on EMR.
-
-## 2. Version matrix
-
-| Component | Version / choice |
+| Component | Role |
 |---|---|
-| Python | 3.11 |
-| Java on local host | OpenJDK 17 |
-| Airflow | 3.4.0 (separate virtualenv) |
-| EMR | `emr-7.14.0` |
-| Spark on EMR | 3.5.8 |
-| Iceberg on EMR | 1.10.1-amzn-1 (EMR-provided) |
-| Scala | 2.12 |
-| Confluent producer client | `confluent-kafka` Python package |
-| AWS catalog | Glue Data Catalog |
-| Query | Starburst Galaxy / Athena |
+| Airflow task | Calls AWS APIs, submits an EMR Step, records the Step ID, and monitors status. |
+| EMR primary node / YARN | Coordinates cluster resource allocation and Spark application launch. |
+| Spark driver | Creates the execution plan and coordinates jobs / stages / tasks. |
+| Spark executors | Process partitions and perform distributed transformations and writes. |
+| EMR Step | Runs the `spark-submit` command through `command-runner.jar`. |
 
-The Spark and Iceberg versions are deliberately matched to EMR 7.14. On EMR, the job does **not** download a second Iceberg runtime JAR. Locally, the script uses matching Maven artifacts for smoke tests.
+### Example S3 job artifacts
 
-## 3. Resource sizing
+```text
+s3://<bucket>/jobs/fastag-lakehouse/
+├── spark_stream.py
+└── fastag_python_libs.zip
+```
 
-Initial EMR configuration:
+`fastag_python_libs.zip` should contain the reusable project Python modules imported by the main script (for example `spark_common.py` and any packaged helper modules). It is not a replacement for installing third-party Python dependencies. Do not package EMR-provided Spark / Hadoop libraries inside the Python ZIP.
 
-| Role | Count | Instance | Why |
-|---|---:|---|---|
-| Primary | 1 | `m7g.large` | EMR/YARN coordination and Spark driver |
-| Core | 2 | `m7g.large` | Initial executor capacity and HDFS/YARN core services |
-| Managed scaling | 2–4 core/task units | same family | Allows bounded expansion while observing YARN/Spark |
+### Example EMR Step command
 
-`m7g.large` is a small Graviton/ARM-based node. It is adequate for a controlled learning dataset, not a production FASTag load claim. Confirm the selected instance is available in your chosen Availability Zone and inspect exact Mumbai rates in AWS Pricing Calculator. The primary node cannot be scaled by EMR managed scaling; the min/max settings apply to core/task capacity. Spark dynamic allocation controls executors inside the available cluster; EMR managed scaling changes the EC2 core/task capacity. Both are enabled and bounded in this starter.
-
-Your Linux machine runs Airflow and the producer, not Spark's heavy distributed compute. Keep local Spark at `local[4]` for optional small smoke tests. Avoid running Marquez/Docker and other memory-heavy services concurrently on 16 GB unless needed.
-
-## 4. Cost guardrails
-
-Example allocation of the USD 160 AWS budget (planning caps, not quoted prices):
-
-| Service | Planning cap |
-|---|---:|
-| EMR + EC2 + EBS | $70 |
-| S3, requests and transfer | $15 |
-| Athena | $10 |
-| CloudWatch | $8 |
-| Secrets Manager, public IPv4 and miscellaneous | $7 |
-| Unallocated buffer | $50 |
-| **Total** | **$160** |
-
-EMR on EC2 costs the EMR service charge **plus** EC2 and EBS. The price changes by region, instance type and storage, and is billed per second with a one-minute minimum. Use the [AWS EMR pricing page](https://aws.amazon.com/emr/pricing/) and [AWS Pricing Calculator](https://calculator.aws/) for the actual `ap-south-1` estimate. The Terraform stack intentionally avoids NAT Gateway and MWAA. It creates a public subnet so ephemeral EMR nodes can reach Confluent Cloud/Maven and an S3 Gateway endpoint for S3 traffic. EMR creates its managed security groups; review the generated rules, do not attach a key pair for this no-SSH learning flow, and do not use this public-subnet pattern as a production security design. Public IPv4 and data transfer can still cost money.
-
-Suggested cost controls:
-
-1. AWS monthly budget USD 160; alerts at $80, $120 and $144. Alerts do not shut resources down.
-2. Start with 10–20 total EMR cluster-hours in the first test period; review Cost Explorer before adding hours.
-3. One cluster at a time; Airflow `max_active_runs=1`.
-4. EMR idle timeout 900 seconds; Airflow always runs a termination task with `ALL_DONE`.
-5. Keep CloudWatch logs for 7 days.
-6. Athena workgroup has a 10 GB per-query scan cutoff.
-7. No MWAA, no NAT Gateway, no always-on EMR.
-8. Check Confluent's Billing/Usage page daily. The typical $400 trial expires 30 days after receipt or when credits are consumed, whichever happens first.
-9. Starburst's free-trial page currently advertises $500 usage credits; validate trial terms and remaining credits in your Galaxy account.
-
-See `docs/budget-checklist.md` before and after every test.
-
-## 5. Prerequisites on Linux
-
-Use Ubuntu/Debian-like commands below. Install Python 3.11, Java 17, AWS CLI v2, Terraform >=1.6, Git and curl. Keep Airflow in its own venv to avoid dependency collisions.
+The Airflow task constructs an argument list conceptually similar to:
 
 ```bash
-sudo apt update
-sudo apt install -y git curl unzip build-essential openjdk-17-jdk
-java -version
-python3.11 --version
-aws --version
-terraform version
+spark-submit \
+  --master yarn \
+  --deploy-mode cluster \
+  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.6 \
+  --py-files s3://<bucket>/jobs/fastag-lakehouse/fastag_python_libs.zip \
+  --conf spark.yarn.appMasterEnv.KAFKA_TOPIC=fastag.transactions \
+  --conf spark.yarn.appMasterEnv.CHECKPOINT_DIR=s3://<bucket>/checkpoints/confluent/fastag-transactions-v2/ \
+  s3://<bucket>/jobs/fastag-lakehouse/spark_stream.py \
+  --available-now
 ```
 
-Install AWS CLI v2 and Terraform with their official installation guides if they are not already installed.
+This is an illustrative command: use a Kafka connector compatible with the Spark and Scala versions installed on the selected EMR release, and pass all required non-secret environment settings. The actual Airflow code may construct additional `--conf` arguments. Avoid putting API keys or passwords in `spark-submit` arguments.
 
-## 6. Confluent Cloud setup
+### Python / JVM dependency notes
 
-1. Create a Confluent Cloud environment, e.g. `fastag-lab`.
-2. Create a Basic Kafka cluster in AWS Mumbai (`ap-south-1`). Confluent's current region matrix lists Basic clusters and Schema Registry for Mumbai; confirm the cluster type and capacity available to your trial account.
-3. Use Essentials governance / Schema Registry. Do not activate Advanced governance or extra paid connectors for this lab.
-4. Create topic `fastag.transactions`, 3 partitions, replication as managed by Confluent, and a retention window long enough for the interval between lab runs. 24 hours is okay only if you run daily; for a weekend gap, select a longer permitted retention.
-5. Create a Kafka API key scoped to the cluster and a Schema Registry API key.
-6. Register the JSON Schema in `schema/fastag_transaction.json`. The producer has `auto.register.schemas=true` for the lab and subject naming defaults to `fastag.transactions-value`.
-7. Copy the bootstrap endpoint, API key/secret, Schema Registry URL and credentials into `.env` (never commit it).
+- Use the Spark and Hadoop versions provided by the selected EMR release.
+- The Spark Kafka connector is a JVM dependency; align its Spark and Scala suffix with the cluster runtime.
+- Use `--py-files` for project `.py`, `.zip`, or `.egg` modules.
+- Use bootstrap actions or a packaged Python environment for third-party Python packages not installed on EMR.
+- Use `--jars` / `--packages` for compatible JVM dependencies.
+- Keep dependency versions pinned and test the package on the target EMR release.
 
-The producer uses SASL_SSL/PLAIN with idempotent producer mode and JSON Schema serialization. Synthetic events intentionally include optional business-rule defects and transaction duplicates. No real vehicle/customer/payment data is used.
+## 📈 Monitoring and observability
 
-## 7. AWS bootstrap with Terraform
+The uploaded application publishes custom metrics to the `FASTag/LakehouseLab` CloudWatch namespace (configurable with `CLOUDWATCH_NAMESPACE`). It also uses a `StreamingQueryListener` to publish progress metrics when enabled.
 
-### 7.1 AWS identity
-
-Use AWS IAM Identity Center/SSO or a dedicated least-privilege role. Do not use root credentials.
-
-```bash
-aws configure sso --profile fastag-lab
-aws sso login --profile fastag-lab
-aws sts get-caller-identity --profile fastag-lab
-```
-
-The identity used by local Airflow needs permission to create/describe/add steps to/terminate the project EMR cluster, upload code to the project's S3 prefix, publish failure metrics, and `iam:PassRole` for the three project EMR roles with service-specific conditions. An example policy scaffold is `docs/airflow-execution-policy.example.json`; replace account and bucket placeholders, then tighten it to the resource ARNs returned by Terraform. Do not attach it unreviewed to a general-purpose identity.
-
-### 7.2 Deploy resources
-
-```bash
-cd infra
-cp terraform.tfvars.example terraform.tfvars
-export AWS_PROFILE=fastag-lab
-terraform init
-terraform fmt -check
-terraform validate
-terraform plan
-terraform apply
-```
-
-This creates:
-
-- private encrypted S3 lakehouse bucket (no public access; force-destroy disabled);
-- Glue database;
-- Athena workgroup with a per-query scan cutoff;
-- dedicated VPC/public subnet/internet gateway and S3 Gateway endpoint;
-- EMR service role, EC2 instance profile, managed-scaling role and scoped data/Glue/Secrets Manager permissions; the EMR cluster includes the tag required by the scoped EMR service-role policy.
-- Secrets Manager secret shell (the secret value is added separately);
-- 7-day CloudWatch log group.
-
-Read outputs:
-
-```bash
-terraform output
-```
-
-Copy the values for bucket, warehouse URI, database, subnet ID, EMR service role, instance profile, secret ARN and log group into `.env`.
-
-### 7.3 Configure the Confluent secret in AWS Secrets Manager
-
-Create `confluent-secret.json` locally, chmod it to `600`, and keep it out of Git:
-
-```json
-{
-  "KAFKA_BOOTSTRAP_SERVERS": "YOUR_BOOTSTRAP_SERVER:9092",
-  "KAFKA_API_KEY": "YOUR_KAFKA_API_KEY",
-  "KAFKA_API_SECRET": "YOUR_KAFKA_API_SECRET"
-}
-```
-
-Then upload it to the Terraform-created secret:
-
-```bash
-chmod 600 confluent-secret.json
-aws secretsmanager put-secret-value \
-  --profile fastag-lab \
-  --secret-id "$(terraform -chdir=infra output -raw confluent_secret_arn)" \
-  --secret-string file://confluent-secret.json
-```
-
-Do not store credentials in the Terraform state, DAG source, command-line arguments, or Git. The EMR EC2 instance profile can read only this project secret.
-
-## 8. Configure the project
-
-```bash
-cd ..
-cp .env.example .env
-chmod 600 .env
-```
-
-Populate all `replace-*` values in `.env`. Ensure:
-
-- `S3_BUCKET` and `S3_WAREHOUSE` match Terraform outputs;
-- `EMR_SUBNET_ID`, `EMR_SERVICE_ROLE`, `EMR_AUTOSCALING_ROLE`, and `EMR_INSTANCE_PROFILE` match Terraform outputs;
-- `CONFLUENT_SECRET_ID` is the secret ARN;
-- `CHECKPOINT_DIR` is an S3 URI under the project bucket;
-- local producer fields and Schema Registry key are set;
-- `FASTAG_PROJECT_DIR` is the absolute path to this repository.
-
-Use a durable checkpoint path. Do not change or delete it casually: Spark uses it to resume its Kafka source offsets and streaming progress when a new ephemeral EMR cluster starts.
-
-## 9. Install Python dependencies
-
-### Producer and optional local Spark smoke tests
-
-```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip wheel
-pip install -r requirements.txt
-```
-
-`requirements.txt` installs PySpark 3.5.8 for optional local smoke tests. The production-like test path in this project is EMR. If you run a small local Spark check against the Glue/S3 catalog, use a local checkpoint so the local Hadoop runtime does not need EMRFS:
-
-```bash
-SPARK_LOCAL_CHECKPOINT_DIR=/tmp/fastag-local-checkpoint ./scripts/run_spark.sh src/spark_stream.py --available-now
-```
-
-The EMR job uses the EMR-installed Spark/Iceberg versions, not the locally installed PySpark runtime.
-
-### Airflow in Docker Desktop (recommended)
-
-Use the Docker Compose instructions in `docs/CODE_WALKTHROUGH_DOCKER_AIRFLOW.md`. The Dockerfile builds a dedicated Airflow image with the `requirements-airflow.txt` providers. Do not create a `.venv-airflow` when using the Compose route. Airflow uses PostgreSQL for its metadata database and LocalExecutor for this single-machine lab.
-
-The DAG uses boto3 to call EMR APIs; it does not run Spark on the Airflow machine. For optional Airflow task lineage, add the OpenLineage provider using the same Airflow constraints and point it to a reachable backend. The persistent `pipeline_lineage` Iceberg table works without this optional provider.
-
-The old `scripts/start_airflow.sh` remains available only as a non-Docker local standalone alternative. Do not start it while the Docker Compose Airflow stack is running.
-
-## 10. First test: publish and inspect Kafka events
-
-Start with 1,000 synthetic events:
-
-```bash
-source .venv/bin/activate
-./scripts/run_producer.sh --count 1000 --rate 50 --bad-rate 0 --duplicate-rate 0
-```
-
-Then test quality and deduplication later:
-
-```bash
-./scripts/run_producer.sh --count 10000 --rate 100 --bad-rate 0.10 --duplicate-rate 0.20
-```
-
-Inspect topic offsets and consumer lag from Confluent Cloud UI. Do not enable continuous high-volume production until the small run works.
-
-## 11. Understand the Spark pipeline
-
-The EMR Spark entrypoint is `src/spark_stream.py`.
-
-### 11.1 Kafka source
-
-Spark reads `fastag.transactions` with SASL_SSL/PLAIN, `maxOffsetsPerTrigger`, and `failOnDataLoss=true`. The Kafka record key is the transaction ID. The producer's Confluent JSON Schema serializer prepends the Confluent five-byte schema envelope (magic byte + schema ID); the starter strips this prefix before parsing the JSON body. It also records Kafka topic, partition, offset, timestamp and original bytes.
-
-### 11.2 Bronze
-
-`bronze_transactions` stores raw JSON plus source identity:
-
-- `kafka_topic`, `kafka_partition`, `kafka_offset`;
-- Kafka timestamp and message key;
-- decoded JSON and base64-encoded original payload;
-- ingestion timestamp.
-
-The Bronze `MERGE` key is `(topic, partition, offset)`. If Spark retries a micro-batch after a partial write, the same source record does not create another Bronze row.
-
-### 11.3 Validation and quarantine
-
-Spark checks transaction/event ID, positive version, customer ID, approved vehicle class/status, toll plaza, non-negative amount and parseable event timestamp. Business-invalid events are written to `quarantine_transactions` with one or more rejection reason strings. Schema-registry/serialization errors at the producer are rejected before the record is published; they are not the same as business-rule quarantine.
-
-### 11.4 Enrichment and Silver
-
-`dim_customers` is a deterministic synthetic customer dimension with 1,000 rows. Silver joins valid events to it. A transaction-level window deduplicates by transaction ID, preferring the greatest event version, event time and Kafka offset. The Silver Iceberg `MERGE` only updates if the incoming event version is newer, or if a deterministic tie-breaker is newer. Silver stores source topic/partition/offset so a business record can be traced to its Kafka record.
-
-### 11.5 Gold
-
-`gold_toll_daily` groups Silver by event date, toll plaza and vehicle class. For affected dates, the job deletes and rebuilds only those aggregate partitions. This makes a retry safe and handles late-arriving records or corrected events that move a transaction to a different event date.
-
-### 11.6 Operations tables
-
-- `pipeline_runs`: run/batch status, counts and offset range.
-- `data_quality_results`: rule-level pass/fail counts and pass percentage.
-- `pipeline_lineage`: source -> target dataset edges, operation, row counts, source offset range and code revision.
-
-The operations tables are stored in Iceberg via Glue, so Starburst/Athena can query them like other datasets.
-
-## 12. Run Airflow and trigger EMR
-
-The DAGs are:
-
-- `fastag_emr_ingestion` – uploads the Spark code to S3, creates EMR, runs `spark_stream.py --available-now`, then terminates EMR.
-- `fastag_emr_iceberg_maintenance` – starts a separate short-lived EMR cluster to compact tables and expire snapshots. Run only after pausing ingestion.
-- `fastag_emr_continuous_30m_demo` – optional manual 30-minute real-time streaming window (10-second trigger) for learning; it starts EMR and terminates it after the demo.
-
-Start Docker Desktop Airflow after completing the one-time image build and database initialization described in `docs/CODE_WALKTHROUGH_DOCKER_AIRFLOW.md`:
-
-```bash
-aws sso login --profile fastag-lab
-docker compose --env-file .env.docker -f docker-compose.yaml up -d
-```
-
-Open `http://localhost:8080`, locate `fastag_emr_ingestion`, and trigger it manually. Watch the task log for cluster ID, EMR step ID and step status. The DAG uses `ALL_DONE` cleanup and EMR's 15-minute idle timeout as a second safety net. The continuous demo uses `--run-for-seconds 1800`; it is deliberately bounded so the EMR cluster cannot run indefinitely from that DAG.
-
-After confirming several successful runs, set the DAG `schedule` to a moderate interval such as `"0 */2 * * *"` (every two hours). Start with manual execution; do not schedule until AWS credentials and termination behaviour have been tested.
-
-### Bounded `availableNow` vs continuous streaming
-
-The Airflow DAG uses `trigger(availableNow=True)`: it processes all Kafka records currently available, possibly in multiple micro-batches constrained by `MAX_OFFSETS_PER_TRIGGER`, then stops. This is excellent for cost-controlled ephemeral EMR. It is a Structured Streaming application, but it is **not a 24/7 continuously running consumer**.
-
-For a continuous demonstration, trigger `fastag_emr_continuous_30m_demo`. It uses a 10-second trigger and `--run-for-seconds 1800`, then stops the query cleanly and lets Airflow terminate EMR. Extend the window only after reviewing actual AWS cost; continuous uptime multiplies EC2/EMR charges.
-
-## 13. Metadata, data quality and lineage
-
-### Metadata layers
-
-| System | Owns |
+| Metric | Meaning |
 |---|---|
-| Confluent Schema Registry | Event schema contracts and schema compatibility |
-| Git repository | Schema definitions, data dictionary, quality rules and code versions |
-| AWS Glue Catalog | Databases, Iceberg table names, columns and locations |
-| Iceberg metadata | Snapshots, manifests, schema evolution and table commit history |
-| `pipeline_runs` | Runtime execution metadata |
-| `data_quality_results` | Quality rule results |
-| `pipeline_lineage` | Durable dataset dependency edges for each Spark batch |
+| `InputRecords` | Records entering a micro-batch. |
+| `ValidRecords` | Records passing validation and enrichment. |
+| `QuarantinedRecords` | Rejected records routed to quarantine. |
+| `DeduplicatedRecords` | Valid rows retained after transaction deduplication. |
+| `BatchDuration` | Micro-batch processing duration in milliseconds. |
+| `StreamInputRows` | Spark streaming input rows. |
+| `StreamInputRowsPerSecond` | Input row rate. |
+| `StreamProcessedRowsPerSecond` | Processing row rate. |
+| `StreamBatchDuration` | Streaming batch duration. |
+| `KafkaAvgOffsetsBehindLatest` | Estimated average source-offset distance from latest offsets. |
+| `KafkaMaxOffsetsBehindLatest` | Estimated maximum source-offset distance from latest offsets. |
+| `KafkaEstimatedBytesBehindLatest` | Spark Kafka source's estimated bytes behind latest, when available. |
 
-Use `docs/data_dictionary.md` as the business glossary. For each column, document name, type, definition, nullable rule, sensitivity, owner and source. The local Airflow IAM policy scaffold is `docs/airflow-execution-policy.example.json`; the AWS deploy identity for Terraform also needs separate reviewed infrastructure permissions. Treat Glue/Iceberg as technical metadata; keep business meaning in version-controlled docs or extend a catalog tool later.
+**Logs vs metrics:** the application uses Python `print` messages and exception tracebacks, while custom numerical measurements are sent using `boto3` `PutMetricData`. Configure EMR log publishing / the CloudWatch Agent and IAM permissions separately if you want driver and executor logs delivered to CloudWatch Logs. A metric publishing call does not automatically publish application logs.
 
-### Data quality rules
+Suggested alarms include sustained batch failures, increasing quarantine counts, high batch duration, and growing Kafka offset lag. Set thresholds from observed baseline behaviour rather than copying arbitrary example values.
 
-Run examples from `sql/athena_examples.sql`:
+## 🔐 Security and configuration
 
-```sql
-SELECT * FROM fastag_lakehouse.data_quality_results
-ORDER BY evaluated_at DESC;
+The application reads these key settings from environment variables and / or AWS Secrets Manager:
 
-SELECT rejection_reason, COUNT(*)
-FROM fastag_lakehouse.quarantine_transactions
-GROUP BY rejection_reason;
+| Variable | Purpose |
+|---|---|
+| `AWS_REGION` | AWS region used by AWS SDK clients. |
+| `CONFLUENT_SECRET_ID` | Secrets Manager secret identifier. |
+| `KAFKA_BOOTSTRAP_SERVERS` | Confluent Kafka broker endpoint. |
+| `KAFKA_API_KEY` | Kafka API key (secret value; never commit). |
+| `KAFKA_API_SECRET` | Kafka API secret (never commit). |
+| `KAFKA_TOPIC` | Topic to consume; default in code is `fastag.transactions`. |
+| `CHECKPOINT_DIR` | Persistent S3 checkpoint directory. |
+| `S3_WAREHOUSE` | Iceberg warehouse location. |
+| `GLUE_DATABASE` | Glue Catalog database. |
+| `MAX_OFFSETS_PER_TRIGGER` | Upper bound for Kafka records read per micro-batch. |
+| `SPARK_SHUFFLE_PARTITIONS` | Intended Spark SQL shuffle partition setting; application code must apply it to Spark configuration. |
+| `ENABLE_CLOUDWATCH_METRICS` | Enables or disables custom metrics. |
+| `CLOUDWATCH_NAMESPACE` | CloudWatch metric namespace. |
+| `PIPELINE_RUN_ID` | Airflow execution identifier passed to the application. |
+| `GIT_COMMIT_SHA` | Optional code version used in lineage records. |
+
+Security practices:
+
+- Store Confluent API credentials in AWS Secrets Manager; never commit them to Git or pass them as command-line arguments.
+- Give the Airflow execution identity only the permissions needed to create / describe / submit / cancel EMR resources.
+- Give the EMR EC2 instance profile access to the required S3 prefixes, Glue catalog, Secrets Manager secret, and CloudWatch metrics / logs.
+- Restrict Kafka service-account ACLs to the required topic and consumer operations.
+- Keep `.env` and `.env.docker` files out of source control; commit a redacted `.env.example` instead.
+
+## 🚀 Deployment walkthrough
+
+1. **Provision AWS resources:** Create the S3 bucket / prefixes, Glue database, EMR roles, EC2 instance profile, networking, and CloudWatch permissions. Terraform can manage repeatable infrastructure where configured.
+2. **Configure Confluent Cloud:** Create the Kafka cluster and `fastag.transactions` topic, define the event schema, create a service account and cluster-scoped API key, and grant required topic permissions.
+3. **Store credentials:** Put the bootstrap server, API key, and API secret in AWS Secrets Manager. Verify the EMR role can read the secret.
+4. **Prepare application artifacts:** Ensure `spark_stream.py`, `spark_common.py`, and all imported project modules are included at the paths expected by the application. Build `fastag_python_libs.zip` with package paths at the ZIP root.
+5. **Upload to S3:** Upload the main script and Python ZIP to `jobs/fastag-lakehouse/`.
+6. **Configure Airflow:** Set the required environment variables, configure AWS authentication for the Airflow worker, and define the DAG dependency so cluster creation precedes EMR Step submission.
+7. **Submit the EMR Step:** Use `command-runner.jar` to execute `spark-submit` in YARN cluster mode. Airflow records the Step ID and monitors its terminal state.
+8. **Run a bounded test:** Use `--available-now` to process currently available data and terminate after catching up. Alternatively, the application supports a 10-second processing-time trigger; `--run-for-seconds` can bound a live demo window.
+9. **Validate outputs:** Check Bronze, Quarantine, Silver, Gold, quality, run, and lineage tables through Spark SQL or Trino. Verify checkpoint progress and CloudWatch metrics.
+
+## 🗂️ Suggested repository layout
+
+Adapt this layout to the files present in your actual repository:
+
+```text
+fastag-emr-lakehouse-lab/
+├── dags/
+│   └── fastag_lakehouse_dag.py
+├── scripts/
+│   └── spark_stream.py
+├── src/                         # Optional reusable Python package
+│   └── fastag/
+├── spark_common.py              # If kept beside the main script
+├── requirements.txt
+├── .env.example                 # Redacted placeholders only
+├── terraform/                   # If infrastructure code is in this repo
+├── docs/
+│   └── images/
+│       ├── fastag-architecture.svg
+│       ├── execution-flow.svg
+│       └── aws-service-visuals.svg
+└── README.md
 ```
 
-For production hardening, add rule owner, severity, threshold, rule version, and alert policy. The sample implementation counts rules separately; optimize aggregations into fewer Spark actions before benchmarking millions of rows.
+## 🛠️ Implementation hardening notes
 
-### Lineage
+The uploaded `spark_stream.py` is the basis for this README. Before describing the pipeline as production-ready, review these items in the deployed code:
 
-`pipeline_lineage` is the durable baseline: every micro-batch records source/target datasets, operation, record counts, offsets and code version. This is queryable immediately and does not require an external lineage UI.
+- The uploaded `merge_bronze()` catches an exception and only prints it. Re-raise write failures so `foreachBatch` fails and Spark can retry the micro-batch instead of continuing as if Bronze committed.
+- Use the DataFrame's associated `df.sparkSession` consistently for temporary-view registration, SQL execution, and cleanup; local temporary views are session-scoped.
+- Add `try/finally` cleanup for temporary views in Quarantine, Silver, quality, run-audit, and lineage writes.
+- Give Bronze and Quarantine a stable Kafka source-generation identity if the Kafka cluster/topic can be recreated; topic + partition + offset can collide across separate topic histories.
+- Confirm Gold refresh operations are retry-safe. The current pattern deletes affected dates and then appends recomputed aggregates.
+- Prevent overlapping Airflow runs from launching concurrent writers against the same logical checkpoint.
 
-For a full OpenLineage backend, install the Airflow OpenLineage provider and run Spark's OpenLineage listener. These are separate integrations. The EMR driver must be able to reach a real endpoint; `localhost:5000` on your laptop is **not reachable from EMR**. Use an authenticated internet-reachable backend or a controlled private endpoint. The Airflow provider can track DAG/task runs; the Spark listener tracks the actual Spark job/datasets. This starter uses custom boto3 Airflow tasks, so the provider will not automatically inject the Spark parent-run context as it can with `EmrAddStepsOperator`; use the shared Airflow run ID/code version in the operations lineage table or add explicit OpenLineage parent context as an advanced improvement.
+These are hardening recommendations, not claims that every item is already implemented in the uploaded file.
 
-## 14. Starburst Galaxy setup
+## 🧪 Validation and operational checklist
 
-1. Sign up for Starburst Galaxy and inspect your trial credits and any trial expiry in the account.
-2. Create an AWS cross-account IAM role in the AWS account. In Starburst, open Admin -> Cloud Settings -> AWS and configure the cross-account role. Starburst provides the Starburst AWS account ID and external ID; use those exact values in the IAM trust policy. Do not guess them.
-3. Use `docs/starburst-trust-policy.template.json` for the trust relationship, replacing the Starburst AWS account ID and external ID with the exact values shown in your Galaxy console. Use `docs/starburst-readonly-policy.template.json` as the S3/Glue read-policy scaffold, replacing your bucket and AWS account ID. Grant that role read-only S3 access to the lakehouse bucket and read-only Glue catalog access to the `fastag_lakehouse` database/tables. Do not grant S3 delete/write for the query engine in the first phase.
-4. In Galaxy, create an object-storage catalog: Amazon S3, cross-account role, AWS Glue metadata service, Iceberg table format, region `ap-south-1`.
-5. Add the catalog to a Galaxy cluster and test the `SHOW SCHEMAS`/`SHOW TABLES` commands.
+- [ ] EMR Spark version and Kafka connector / Scala versions are compatible.
+- [ ] EMR can resolve and reach the Confluent bootstrap endpoint on the required port.
+- [ ] Kafka credentials belong to the active cluster and have the necessary topic permissions.
+- [ ] Airflow and EMR use the correct AWS identities and regions.
+- [ ] S3 script and Python ZIP paths exist and contain the deployed version.
+- [ ] Checkpoint path is persistent and unique to this logical query / source generation.
+- [ ] Only one active query writes to a given checkpoint directory.
+- [ ] Bronze and Quarantine merge keys distinguish source generations if Kafka topics can be recreated.
+- [ ] All write failures propagate; do not swallow exceptions from Bronze / Quarantine / Silver writes.
+- [ ] Replaying a micro-batch does not duplicate Bronze, Quarantine, or Silver records.
+- [ ] CloudWatch metrics and (separately configured) EMR application logs are visible.
+- [ ] Gold recomputation is safe to retry if a batch fails part-way through its multi-table writes.
 
-Example SQL after replacing the catalog name:
+## 🧠 Key concepts for interview / revision
 
-```sql
-SHOW SCHEMAS FROM fastag;
-SHOW TABLES FROM fastag.fastag_lakehouse;
-SELECT event_date, SUM(transaction_count), SUM(total_amount)
-FROM fastag.fastag_lakehouse.gold_toll_daily
-GROUP BY event_date
-ORDER BY event_date DESC;
-```
+- **EMR Cluster:** Managed compute infrastructure for running Spark.
+- **EMR Step:** A command submitted to an EMR cluster; in this design it invokes `spark-submit` through `command-runner.jar`.
+- **Spark Driver:** Coordinates execution plans, jobs, stages, and tasks.
+- **Spark Executors:** Execute distributed tasks on worker nodes.
+- **Kafka partition / offset:** Partitioning enables parallel consumption; offsets identify positions within each partition.
+- **`foreachBatch`:** Runs custom batch logic for each streaming micro-batch; by default, sink writes are at-least-once and must be idempotent.
+- **Checkpoint:** Durable Spark query progress and recovery metadata; not the Kafka consumer-group offset store.
+- **DLQ / Quarantine:** Preserves rejected events with a reason so they can be investigated and replayed.
+- **Iceberg `MERGE`:** Supports insert / update logic on lakehouse tables and enables replay-safe sink patterns when keys are designed correctly.
+- **CloudWatch:** Observability for metrics, alarms, and logs when log delivery is configured.
 
-Starburst's catalog creation guide documents S3 plus AWS Glue, including cross-account IAM role authentication and Iceberg as the default table format.
+## 📚 Useful documentation
 
-## 15. Athena queries
+- [Apache Spark 3.5.6 Structured Streaming](https://spark.apache.org/docs/3.5.6/structured-streaming-programming-guide.html)
+- [Spark Kafka Integration](https://spark.apache.org/docs/3.5.6/structured-streaming-kafka-integration.html)
+- [Amazon EMR — Submit Spark applications](https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-spark-submit-step.html)
+- [AWS Glue Data Catalog](https://docs.aws.amazon.com/glue/latest/dg/catalog-and-crawler.html)
+- [Amazon CloudWatch — PutMetricData](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricData.html)
+- [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/)
+- [Apache Iceberg — Spark Writes](https://iceberg.apache.org/docs/latest/spark-writes/)
+- [Confluent Cloud — Kafka client configuration](https://docs.confluent.io/cloud/current/client-apps/config-client.html)
 
-Terraform creates a workgroup with a 10 GB cutoff per query. Use the same Glue database:
+## 📝 Project description (portfolio / resume)
 
-```sql
-SHOW TABLES IN fastag_lakehouse;
+**FASTag Event-Driven Lakehouse Platform** — Built a Kafka-to-lakehouse streaming pipeline using Confluent Cloud, PySpark Structured Streaming on Amazon EMR, and Apache Iceberg on Amazon S3. Implemented Bronze/Silver/Gold data layers, schema and business-rule validation, quarantine handling, customer enrichment, version-aware deduplication and MERGE-based writes. Orchestrated Spark applications using Airflow EMR Steps and added S3 checkpoint recovery, AWS Glue catalog integration, CloudWatch metrics, data-quality audits and dataset lineage. Starburst Trino provides SQL access to curated tables.
 
-SELECT event_date, toll_plaza_id, vehicle_class,
-       transaction_count, successful_count, total_amount
-FROM fastag_lakehouse.gold_toll_daily
-WHERE event_date >= current_date - INTERVAL '7' DAY
-ORDER BY event_date DESC;
-```
+---
 
-Use date predicates to reduce scanned bytes. Do not run `SELECT *` against the entire lakehouse repeatedly.
+<div align="center">
 
-## 16. Iceberg maintenance
+**Built as a hands-on Data Engineering portfolio project.**
 
-The maintenance DAG invokes `src/maintenance.py` with compaction and snapshot expiration. Run only when ingestion is paused and after confirming retention expectations:
-
-```bash
-# Airflow UI: trigger fastag_emr_iceberg_maintenance manually
-```
-
-The script rewrites small files toward a 64 MB target and expires snapshots older than the configured number of days. Before allowing snapshot expiry in any non-disposable environment, decide how long rollback/time-travel and delayed readers must remain possible. Do not add ordinary S3 lifecycle expiration to Iceberg metadata or data prefixes.
-
-## 17. Production-style test plan
-
-| Test | Command/action | Expected outcome |
-|---|---|---|
-| Baseline | 1,000 events, no bad/duplicate rate | Bronze/Silver/Gold counts reconcile |
-| Quality | 10,000 events, bad-rate 0.10 | Rejections appear in quarantine with reason |
-| Duplicates | duplicate-rate 0.20 | Silver retains one current row per transaction ID |
-| Restart | stop/re-trigger with same S3 checkpoint | Consumed Kafka records do not create duplicate sink rows |
-| Event update | replay same transaction with higher version | Silver updates and affected Gold date is rebuilt |
-| Scaling | temporarily raise workload | Spark executor use and EMR core capacity are observable |
-| Failure | make Kafka secret invalid | EMR step fails; Airflow cleanup terminates cluster |
-| Late event | send old event_time after a newer date | Gold recalculates affected event date |
-| Compaction | trigger maintenance while ingestion paused | file count/size and Iceberg snapshots are inspected |
-
-The user-stated FASTag average of 3–3.5 million/day is approximately 35–41 transactions/second averaged over 24 hours. A lab run at this average proves only a functional flow; it does not prove peak production capacity. Benchmark bursts, key skew, event size, retention and consumer lag separately.
-
-## 18. Reliability semantics and known limitations
-
-This project aims for **replay-safe, idempotent sink writes**, not a magical exactly-once transaction spanning Confluent, Spark checkpoints, S3 and Glue. Bronze, quarantine, Silver, operations and lineage use stable merge keys; Gold is rebuilt for affected dates. A crash between commits is handled by retrying the same micro-batch. Validate this by stopping Spark and rerunning with the same checkpoint.
-
-Known constraints:
-
-- If Confluent retention deletes unconsumed offsets before the next EMR run, `failOnDataLoss=true` fails instead of silently skipping. Set retention for your operating cadence and test recovery.
-- Checkpoints in S3 must remain stable and should not be manually edited/deleted.
-- This starter's one primary/two core EMR cluster is not HA and is intentionally small.
-- The local Airflow host is a single point of failure and AWS SSO credentials expire; refresh SSO before scheduled runs or use a controlled long-lived workload identity where policy allows.
-- CloudWatch logging is enabled for EMR logs. Spark's streaming query listener emits input/processed rates, batch duration and Kafka offsets-behind-latest metrics when exposed by the Kafka source; the Airflow helper emits an EMR step-failure/timeout metric. Terraform creates alarms for EMR step failures and high Kafka offset lag. Custom metrics are best-effort and should be verified in CloudWatch after the first run.
-- `pipeline_lineage` supplies useful dataset lineage even when no external Marquez/OpenLineage server is running.
-
-## 19. Cleanup
-
-1. Stop producer and local Airflow.
-2. Check EMR console: no clusters remain active.
-3. Stop/delete Confluent cluster/API keys after the trial exercise if unused.
-4. Remove Starburst catalog/cluster when no longer needed.
-5. Back up S3 data if desired.
-6. In `infra/`, run `terraform plan -destroy`, inspect carefully, then `terraform destroy`.
-7. Because S3 bucket `force_destroy=false`, empty or archive the bucket intentionally before destroying the bucket resource. Do not blindly delete Iceberg files if you want to retain the lakehouse.
-
-## 20. Suggested learning order
-
-1. Confluent producer -> inspect topic and Schema Registry.
-2. Terraform -> create bucket, Glue, roles, network and secret.
-3. One manual EMR run -> Bronze/Silver/Gold.
-4. Athena -> verify tables and business queries.
-5. Starburst Galaxy -> configure Glue/S3 catalog and Trino SQL.
-6. Airflow -> retries, failure paths and cluster cleanup.
-7. Metadata, DQ dashboards and dataset lineage.
-8. Iceberg compaction, Spark AQE and managed scaling experiments.
-9. GitHub Actions and controlled environment promotion.
-
-This order exposes errors early and avoids paying for an EMR cluster while the producer or credentials are still broken.
+</div>
