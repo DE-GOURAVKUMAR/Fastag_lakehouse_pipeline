@@ -18,3 +18,4 @@ confluent-secret.json
 .env.airflow
 .env.docker
 airflow/docker-runtime/
+.confluent-secret.json.swp
