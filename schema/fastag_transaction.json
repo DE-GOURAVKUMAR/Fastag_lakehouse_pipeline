@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "FastagTransaction",
+  "description": "Synthetic FASTag transaction event for the lakehouse lab",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {"type": "string", "minLength": 1},
+    "transaction_id": {"type": "string", "minLength": 1},
+    "event_version": {"type": "integer", "minimum": 1},
+    "customer_id": {"type": "string", "minLength": 1},
+    "vehicle_registration": {"type": "string"},
+    "vehicle_class": {"type": ["string", "null"]},
+    "toll_plaza_id": {"type": ["string", "null"]},
+    "lane_id": {"type": ["string", "null"]},
+    "transaction_status": {"type": ["string", "null"]},
+    "amount": {"type": ["number", "null"]},
+    "event_time": {"type": ["string", "null"], "format": "date-time"}
+  },
+  "required": [
+    "event_id",
+    "transaction_id",
+    "event_version",
+    "customer_id",
+    "vehicle_registration",
+    "vehicle_class",
+    "toll_plaza_id",
+    "lane_id",
+    "transaction_status",
+    "amount",
+    "event_time"
+  ]
+}

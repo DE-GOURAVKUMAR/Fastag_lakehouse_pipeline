@@ -1,0 +1,15 @@
+# Airflow runs only orchestration code. Spark executes on Amazon EMR, not here.
+FROM apache/airflow:3.4.0-python3.11
+
+ARG AIRFLOW_VERSION=3.4.0
+ARG PYTHON_VERSION=3.11
+
+COPY requirements-airflow.txt /tmp/requirements-airflow.txt
+
+# Keep the Airflow package at the same version as the base image and use the
+# official constraints file to keep provider dependencies compatible.
+RUN pip install --no-cache-dir \
+    "apache-airflow==${AIRFLOW_VERSION}" \
+    --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt" \
+    -r /tmp/requirements-airflow.txt
+RUN pip install --no-cache-dir "botocore[crt]"

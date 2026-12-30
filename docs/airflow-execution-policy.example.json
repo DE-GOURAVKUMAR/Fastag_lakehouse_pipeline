@@ -1,0 +1,77 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RunAndObserveLearningEmrClusters",
+      "Effect": "Allow",
+      "Action": [
+        "elasticmapreduce:RunJobFlow",
+        "elasticmapreduce:AddJobFlowSteps",
+        "elasticmapreduce:DescribeCluster",
+        "elasticmapreduce:DescribeStep",
+        "elasticmapreduce:ListSteps",
+        "elasticmapreduce:TerminateJobFlows",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeVpcs",
+        "ec2:DescribeRouteTables",
+        "ec2:DescribeAvailabilityZones",
+        "iam:GetRole",
+        "iam:GetInstanceProfile",
+        "cloudwatch:PutMetricData"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "UploadProjectArtifacts",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:AbortMultipartUpload"
+      ],
+      "Resource": "arn:aws:s3:::fastag-lakehouse-lab-bd308f5b/jobs/fastag-lakehouse/*"
+    },
+    {
+      "Sid": "ReadProjectDeploymentOutputs",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
+      "Resource": "arn:aws:s3:::fastag-lakehouse-lab-bd308f5b"
+    },
+    {
+      "Sid": "PassEmrServiceRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::532990994215:role/fastag-lakehouse-lab-emr-service",
+      "Condition": {
+        "StringLike": {
+          "iam:PassedToService": "elasticmapreduce.amazonaws.com*"
+        }
+      }
+    },
+    {
+      "Sid": "PassEmrEc2InstanceRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::532990994215:role/fastag-lakehouse-lab-emr-ec2",
+      "Condition": {
+        "StringLike": {
+          "iam:PassedToService": "ec2.amazonaws.com*"
+        }
+      }
+    },
+    {
+      "Sid": "PassEmrAutoScalingRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::532990994215:role/fastag-lakehouse-lab-emr-autoscaling",
+      "Condition": {
+        "StringLike": {
+          "iam:PassedToService": "application-autoscaling.amazonaws.com*"
+        }
+      }
+    }
+  ]
+}

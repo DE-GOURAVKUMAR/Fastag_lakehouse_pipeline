@@ -1,0 +1,8 @@
+# Local producer, boto3 helpers, and optional local Spark smoke testing.
+# For EMR execution, use the Spark/Iceberg versions bundled in EMR 7.14.0.
+confluent-kafka[json]>=2.8,<3
+python-dotenv>=1.0,<2
+boto3>=1.35,<2
+pyspark==3.5.8
+pytest>=8,<9
+botocore[crt]

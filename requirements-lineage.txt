@@ -1,0 +1,3 @@
+# Optional OpenLineage provider for Airflow DAG/task lineage.
+# Install after Airflow using the same Airflow constraints file.
+apache-airflow-providers-openlineage

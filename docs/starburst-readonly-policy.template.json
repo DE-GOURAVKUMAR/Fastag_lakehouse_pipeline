@@ -1,0 +1,42 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadLakehouseBucket",
+      "Effect": "Allow",
+      "Action": ["s3:GetBucketLocation", "s3:ListBucket"],
+      "Resource": "arn:aws:s3:::REPLACE_LAKEHOUSE_BUCKET",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": ["warehouse", "warehouse/*"]
+        }
+      }
+    },
+    {
+      "Sid": "ReadLakehouseObjects",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject"],
+      "Resource": "arn:aws:s3:::REPLACE_LAKEHOUSE_BUCKET/warehouse/*"
+    },
+    {
+      "Sid": "ReadGlueCatalog",
+      "Effect": "Allow",
+      "Action": [
+        "glue:GetDatabase",
+        "glue:GetDatabases",
+        "glue:GetTable",
+        "glue:GetTables",
+        "glue:GetPartition",
+        "glue:GetPartitions",
+        "glue:GetTableVersion",
+        "glue:GetTableVersions",
+        "glue:BatchGetPartition"
+      ],
+      "Resource": [
+        "arn:aws:glue:ap-south-1:REPLACE_AWS_ACCOUNT_ID:catalog",
+        "arn:aws:glue:ap-south-1:REPLACE_AWS_ACCOUNT_ID:database/fastag_lakehouse",
+        "arn:aws:glue:ap-south-1:REPLACE_AWS_ACCOUNT_ID:table/fastag_lakehouse/*"
+      ]
+    }
+  ]
+}
